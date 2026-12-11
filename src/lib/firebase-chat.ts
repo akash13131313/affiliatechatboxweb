@@ -23,6 +23,7 @@ import {
   startAfter,
   updateDoc,
   where,
+  writeBatch,
 } from "firebase/firestore";
 import type { FirebaseStorage } from "firebase/storage";
 import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
@@ -125,11 +126,13 @@ export interface FirestoreMessageRow {
   imageUrl: string | null;
 }
 
+/** One shared formatter: constructing Intl.DateTimeFormat per message is slow. */
+let timeFormatter: Intl.DateTimeFormat | null = null;
+
 function formatTime(ms: number): string {
   try {
-    return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(
-      new Date(ms)
-    );
+    timeFormatter ??= new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
+    return timeFormatter.format(new Date(ms));
   } catch {
     return "";
   }
@@ -430,18 +433,36 @@ export async function resetUnreadCount(
   }
 }
 
+/** Firestore allows at most 500 writes per batch; stay well under it. */
+const SEEN_BATCH_SIZE = 400;
+
+/**
+ * Flip messages addressed to me from "Delivered" to "Seen".
+ *
+ * Only the matching documents are read (two equality filters, served by the
+ * automatic single-field indexes, so no composite index is required) and they are
+ * written in batches, instead of reading the whole subcollection and issuing one
+ * update per message on every chat open.
+ */
 export async function markDeliveredMessagesAsSeen(
   db: Firestore,
   chatRoomId: string,
   currentUserId: string
 ): Promise<void> {
   const chatRef = doc(db, "chats", chatRoomId);
-  const snap = await getDocs(collection(chatRef, "messages"));
-  for (const messageDoc of snap.docs) {
-    const m = messageDoc.data();
-    if (m.lastMessageStatus === "Delivered" && String(m.receiverId ?? "") === currentUserId) {
-      await updateDoc(messageDoc.ref, { lastMessageStatus: "Seen" });
+  const snap = await getDocs(
+    query(
+      collection(chatRef, "messages"),
+      where("receiverId", "==", currentUserId),
+      where("lastMessageStatus", "==", "Delivered")
+    )
+  );
+  for (let i = 0; i < snap.docs.length; i += SEEN_BATCH_SIZE) {
+    const batch = writeBatch(db);
+    for (const messageDoc of snap.docs.slice(i, i + SEEN_BATCH_SIZE)) {
+      batch.update(messageDoc.ref, { lastMessageStatus: "Seen" });
     }
+    await batch.commit();
   }
 }
 
@@ -451,6 +472,15 @@ export async function onChatOpenSideEffects(
   currentUserId: string
 ): Promise<void> {
   if (!(await ensureFirebaseChatSession().catch(() => false))) return;
-  await markDeliveredMessagesAsSeen(db, chatRoomId, currentUserId);
-  await resetUnreadCount(db, chatRoomId, currentUserId);
+  // Independent steps: a failure marking messages must not keep the unread badge stuck.
+  try {
+    await markDeliveredMessagesAsSeen(db, chatRoomId, currentUserId);
+  } catch (e) {
+    console.error("Failed to mark messages as seen:", e);
+  }
+  try {
+    await resetUnreadCount(db, chatRoomId, currentUserId);
+  } catch (e) {
+    console.error("Failed to reset unread count:", e);
+  }
 }
