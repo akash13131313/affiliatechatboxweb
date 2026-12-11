@@ -55,7 +55,7 @@ function formatTagsForPostDescription(tags: string[]): string {
 }
 
 export function CreatePost() {
-  const { user, isAuthenticated } = useAppSelector((state) => state.auth);
+  const { user, isAuthenticated, token: authToken } = useAppSelector((state) => state.auth);
   const dispatch = useAppDispatch();
   const [addPost, { isLoading }] = useAddPostMutation();
   
@@ -165,12 +165,14 @@ export function CreatePost() {
             user.linkedInAccessToken,
             user.linkedInId,
             newPostId,
-            tagLine
+            tagLine,
+            authToken
           );
           if (linkedinResult.success) {
             toast.success("Also shared to your LinkedIn profile!");
           } else {
-            toast.error(linkedinResult.data);
+            // The post itself was created; only the LinkedIn share failed.
+            toast.error(`Not shared to LinkedIn: ${linkedinResult.data}`);
           }
         } else {
           toast.warning("LinkedIn credentials not found. Post shared internally but not to LinkedIn.");
