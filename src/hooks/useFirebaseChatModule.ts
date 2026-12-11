@@ -9,12 +9,12 @@ import {
   isAdminSupportChatPartner,
   onChatOpenSideEffects,
   sendFirestoreChatMessage,
-  subscribeChatMessages,
   subscribeChatRoomDoc,
   type FirestoreMessageRow,
 } from "@/lib/firebase-chat";
 import { useEffect, useMemo, useState } from "react";
 import { useAppSelector } from "@/store/hooks";
+import { useChatMessageWindow } from "@/hooks/use-chat-message-window";
 
 export interface FirebaseChatModuleState {
   active: boolean;
@@ -28,7 +28,15 @@ export interface FirebaseChatModuleState {
   listLoaded: boolean;
   sendFirestoreText: (receiverId: string, text: string) => Promise<string>;
   acceptFirestoreInvite: (chatRoomId: string) => Promise<void>;
+  /** `messages` is the newest page plus any older pages loaded so far. */
+  hasOlderMessages: boolean;
+  loadingOlderMessages: boolean;
+  /** Loads the next older page; resolves false when the fetch failed. */
+  loadOlderMessages: () => Promise<boolean>;
 }
+
+/** Stable no-op so consumers can memoise on it while chat is inactive. */
+const NOOP_LOAD_OLDER = async (): Promise<boolean> => true;
 
 export function useFirebaseChatModule(
   currentUserId: string | undefined,
@@ -43,7 +51,6 @@ export function useFirebaseChatModule(
   const listLoaded = active ? listCtx.listLoaded : false;
   const listError = active ? listCtx.listError : null;
 
-  const [messages, setMessages] = useState<FirestoreMessageRow[]>([]);
   const [roomMeta, setRoomMeta] = useState<Record<string, unknown> | null>(null);
 
   const partnerStr = selectedPartnerId != null ? String(selectedPartnerId) : "";
@@ -53,25 +60,19 @@ export function useFirebaseChatModule(
     return buildChatRoomId(currentUserId, partnerStr);
   }, [currentUserId, partnerStr]);
 
+  const messageWindow = useChatMessageWindow(db, activeChatRoomId, currentUserId);
+  const messages: FirestoreMessageRow[] = messageWindow.messages;
+
   useEffect(() => {
     if (!db || !activeChatRoomId || !currentUserId) {
       const t = window.setTimeout(() => {
-        setMessages([]);
         setRoomMeta(null);
       }, 0);
       return () => window.clearTimeout(t);
     }
-    const unsubMsg = subscribeChatMessages(
-      db,
-      activeChatRoomId,
-      currentUserId,
-      setMessages,
-      () => undefined
-    );
     const unsubRoom = subscribeChatRoomDoc(db, activeChatRoomId, setRoomMeta, () => undefined);
     void onChatOpenSideEffects(db, activeChatRoomId, currentUserId);
     return () => {
-      unsubMsg();
       unsubRoom();
     };
   }, [db, activeChatRoomId, currentUserId]);
@@ -125,6 +126,9 @@ export function useFirebaseChatModule(
       listLoaded: false,
       sendFirestoreText: async () => "",
       acceptFirestoreInvite: async () => undefined,
+      hasOlderMessages: false,
+      loadingOlderMessages: false,
+      loadOlderMessages: NOOP_LOAD_OLDER,
     };
   }
 
@@ -140,5 +144,8 @@ export function useFirebaseChatModule(
     listLoaded,
     sendFirestoreText,
     acceptFirestoreInvite,
+    hasOlderMessages: messageWindow.hasOlder,
+    loadingOlderMessages: messageWindow.loadingOlder,
+    loadOlderMessages: messageWindow.loadOlder,
   };
 }

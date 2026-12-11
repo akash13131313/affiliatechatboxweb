@@ -1,4 +1,8 @@
-import type { Firestore } from "firebase/firestore";
+import type {
+  DocumentData,
+  Firestore,
+  QueryDocumentSnapshot,
+} from "firebase/firestore";
 import { notifyFirestoreChatPush } from "@/lib/chat-push-notify";
 import {
   containsDangerousPlainText,
@@ -16,8 +20,10 @@ import {
   query,
   runTransaction,
   serverTimestamp,
+  startAfter,
   updateDoc,
   where,
+  writeBatch,
 } from "firebase/firestore";
 import type { FirebaseStorage } from "firebase/storage";
 import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
@@ -120,53 +126,108 @@ export interface FirestoreMessageRow {
   imageUrl: string | null;
 }
 
+/** One shared formatter: constructing Intl.DateTimeFormat per message is slow. */
+let timeFormatter: Intl.DateTimeFormat | null = null;
+
 function formatTime(ms: number): string {
   try {
-    return new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(
-      new Date(ms)
-    );
+    timeFormatter ??= new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" });
+    return timeFormatter.format(new Date(ms));
   } catch {
     return "";
   }
 }
 
+/** Messages loaded per page (newest page live, older pages on demand). */
+export const CHAT_MESSAGES_PAGE_SIZE = 50;
+
+/** Opaque cursor for "load older": the oldest document of the page it came from. */
+export type ChatMessagesCursor = QueryDocumentSnapshot<DocumentData>;
+
+export interface ChatMessagesPageInfo {
+  /** Oldest document in this page (null when the page is empty). */
+  oldestCursor: ChatMessagesCursor | null;
+  /** True when the page came back full, so older messages may exist. */
+  mayHaveOlder: boolean;
+}
+
+function toMessageRow(
+  d: QueryDocumentSnapshot<DocumentData>,
+  currentUserId: string
+): FirestoreMessageRow {
+  // "estimate" gives a just-sent message (server timestamp still pending) a local
+  // time instead of null, so it sorts last and shows a sensible time label.
+  const x = d.data({ serverTimestamps: "estimate" });
+  const ts = x.timestamp;
+  const timestampMs =
+    ts && typeof (ts as { toMillis?: () => number }).toMillis === "function"
+      ? (ts as { toMillis: () => number }).toMillis()
+      : 0;
+  const sid = String(x.senderId ?? "");
+  return {
+    id: d.id,
+    text: String(x.message ?? ""),
+    sender: sid === currentUserId ? "me" : "them",
+    timeLabel: formatTime(timestampMs),
+    timestampMs,
+    messageType: String(x.type ?? "text"),
+    imageUrl: x.imageUrl != null ? String(x.imageUrl) : null,
+  };
+}
+
+/**
+ * Live subscription to the NEWEST page of a room (oldest-first for display).
+ *
+ * This used to be `orderBy("timestamp", "asc"), limit(200)`, i.e. the OLDEST 200
+ * messages, so once a conversation passed 200 messages new ones never appeared.
+ * Older history is fetched on demand with `fetchOlderChatMessages`.
+ */
 export function subscribeChatMessages(
   db: Firestore,
   chatRoomId: string,
   currentUserId: string,
-  onUpdate: (rows: FirestoreMessageRow[]) => void,
-  onError?: (e: Error) => void
+  onUpdate: (rows: FirestoreMessageRow[], info: ChatMessagesPageInfo) => void,
+  onError?: (e: Error) => void,
+  pageSize: number = CHAT_MESSAGES_PAGE_SIZE
 ): () => void {
   const q = query(
     collection(doc(db, "chats", chatRoomId), "messages"),
-    orderBy("timestamp", "asc"),
-    limit(200)
+    orderBy("timestamp", "desc"),
+    limit(pageSize)
   );
   return onSnapshot(
     q,
     (snap) => {
-      const rows: FirestoreMessageRow[] = snap.docs.map((d) => {
-        const x = d.data();
-        const ts = x.timestamp;
-        const timestampMs =
-          ts && typeof (ts as { toMillis?: () => number }).toMillis === "function"
-            ? (ts as { toMillis: () => number }).toMillis()
-            : 0;
-        const sid = String(x.senderId ?? "");
-        return {
-          id: d.id,
-          text: String(x.message ?? ""),
-          sender: sid === currentUserId ? "me" : "them",
-          timeLabel: formatTime(timestampMs),
-          timestampMs,
-          messageType: String(x.type ?? "text"),
-          imageUrl: x.imageUrl != null ? String(x.imageUrl) : null,
-        };
+      const rows = snap.docs.map((d) => toMessageRow(d, currentUserId)).reverse();
+      onUpdate(rows, {
+        oldestCursor: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+        mayHaveOlder: snap.docs.length >= pageSize,
       });
-      onUpdate(rows);
     },
     (err) => onError?.(err instanceof Error ? err : new Error(String(err)))
   );
+}
+
+/** One-off fetch of the page of messages just older than `cursor` (oldest-first). */
+export async function fetchOlderChatMessages(
+  db: Firestore,
+  chatRoomId: string,
+  currentUserId: string,
+  cursor: ChatMessagesCursor,
+  pageSize: number = CHAT_MESSAGES_PAGE_SIZE
+): Promise<{ rows: FirestoreMessageRow[] } & ChatMessagesPageInfo> {
+  const q = query(
+    collection(doc(db, "chats", chatRoomId), "messages"),
+    orderBy("timestamp", "desc"),
+    startAfter(cursor),
+    limit(pageSize)
+  );
+  const snap = await getDocs(q);
+  return {
+    rows: snap.docs.map((d) => toMessageRow(d, currentUserId)).reverse(),
+    oldestCursor: snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null,
+    mayHaveOlder: snap.docs.length >= pageSize,
+  };
 }
 
 export function subscribeChatRoomDoc(
@@ -372,18 +433,36 @@ export async function resetUnreadCount(
   }
 }
 
+/** Firestore allows at most 500 writes per batch; stay well under it. */
+const SEEN_BATCH_SIZE = 400;
+
+/**
+ * Flip messages addressed to me from "Delivered" to "Seen".
+ *
+ * Only the matching documents are read (two equality filters, served by the
+ * automatic single-field indexes, so no composite index is required) and they are
+ * written in batches, instead of reading the whole subcollection and issuing one
+ * update per message on every chat open.
+ */
 export async function markDeliveredMessagesAsSeen(
   db: Firestore,
   chatRoomId: string,
   currentUserId: string
 ): Promise<void> {
   const chatRef = doc(db, "chats", chatRoomId);
-  const snap = await getDocs(collection(chatRef, "messages"));
-  for (const messageDoc of snap.docs) {
-    const m = messageDoc.data();
-    if (m.lastMessageStatus === "Delivered" && String(m.receiverId ?? "") === currentUserId) {
-      await updateDoc(messageDoc.ref, { lastMessageStatus: "Seen" });
+  const snap = await getDocs(
+    query(
+      collection(chatRef, "messages"),
+      where("receiverId", "==", currentUserId),
+      where("lastMessageStatus", "==", "Delivered")
+    )
+  );
+  for (let i = 0; i < snap.docs.length; i += SEEN_BATCH_SIZE) {
+    const batch = writeBatch(db);
+    for (const messageDoc of snap.docs.slice(i, i + SEEN_BATCH_SIZE)) {
+      batch.update(messageDoc.ref, { lastMessageStatus: "Seen" });
     }
+    await batch.commit();
   }
 }
 
@@ -393,6 +472,15 @@ export async function onChatOpenSideEffects(
   currentUserId: string
 ): Promise<void> {
   if (!(await ensureFirebaseChatSession().catch(() => false))) return;
-  await markDeliveredMessagesAsSeen(db, chatRoomId, currentUserId);
-  await resetUnreadCount(db, chatRoomId, currentUserId);
+  // Independent steps: a failure marking messages must not keep the unread badge stuck.
+  try {
+    await markDeliveredMessagesAsSeen(db, chatRoomId, currentUserId);
+  } catch (e) {
+    console.error("Failed to mark messages as seen:", e);
+  }
+  try {
+    await resetUnreadCount(db, chatRoomId, currentUserId);
+  } catch (e) {
+    console.error("Failed to reset unread count:", e);
+  }
 }

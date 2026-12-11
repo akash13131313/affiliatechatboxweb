@@ -1,4 +1,4 @@
-import { getApiBaseUrl } from "@/lib/api-base-url";
+import { fetchPublicPostMeta } from "@/lib/post-public-meta";
 import { LINKEDIN_POST_TITLE } from "@/lib/linkedin-post-template";
 import { ImageResponse } from "next/og";
 
@@ -16,23 +16,13 @@ export default async function Image({ params }: OgProps) {
   let excerpt = "Connect with global affiliates online.";
   let author = "Affiliate Chat Box";
 
-  try {
-    const res = await fetch(`${getApiBaseUrl()}/api/posts/${id}/get_post`, {
-      next: { revalidate: 300 },
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        post?: { postContent?: string; userName?: string };
-        postContent?: string;
-        userName?: string;
-      };
-      const post = data.post || data;
-      const content = String(post.postContent || "").trim();
-      if (content) excerpt = content.length > 220 ? `${content.slice(0, 219)}…` : content;
-      if (post.userName) author = post.userName;
-    }
-  } catch {
-    // fallback copy
+  // Null for a malformed id and for any post that is not approved: the generic
+  // card is rendered and unapproved text never ends up in a shareable image.
+  const post = await fetchPublicPostMeta(id);
+  if (post) {
+    const content = post.postContent.trim();
+    if (content) excerpt = content.length > 220 ? `${content.slice(0, 219)}…` : content;
+    if (post.userName) author = post.userName;
   }
 
   return new ImageResponse(
@@ -97,7 +87,8 @@ export default async function Image({ params }: OgProps) {
           >
             {excerpt}
           </div>
-          <div style={{ color: "#64748b", fontSize: 20, marginTop: 24 }}>— {author}</div>
+          {/* One text child only: next/og rejects a non-flex <div> with several children. */}
+          <div style={{ color: "#64748b", fontSize: 20, marginTop: 24 }}>{`— ${author}`}</div>
         </div>
 
         <div style={{ color: "#e0f2fe", fontSize: 20, marginTop: 24, fontWeight: 600 }}>

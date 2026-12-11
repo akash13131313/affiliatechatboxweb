@@ -16,10 +16,10 @@ import {
   FIRESTORE_ADMIN_SUPPORT_USER_ID,
   onChatOpenSideEffects,
   sendFirestoreAdminMessage,
-  subscribeChatMessages,
   uploadFirestoreChatImage,
-  type FirestoreMessageRow,
 } from "@/lib/firebase-chat";
+import { useChatMessageWindow, useChatScrollAnchor } from "@/hooks/use-chat-message-window";
+import { LoadOlderMessagesButton } from "@/components/load-older-messages-button";
 import { useGetProfileQuery } from "@/store/endpoints/auth";
 import { useAppSelector } from "@/store/hooks";
 import { resolveUserProfileImageUrl } from "@/lib/user-profile-image";
@@ -54,12 +54,11 @@ export function AdminPage() {
 
   const adminAvatar = resolveUserProfileImageUrl(adminUser, adminDisplayName);
 
-  const [messages, setMessages] = useState<FirestoreMessageRow[]>([]);
   const [messageInput, setMessageInput] = useState("");
-  const [listError, setListError] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
 
   const chatRoomId =
     currentUserId != null ? buildChatRoomId(currentUserId, adminId) : null;
@@ -67,37 +66,32 @@ export function AdminPage() {
   const chatSessionActive = useChatBackendIsFirebase();
   const firebaseReady =
     chatSessionActive && isFirebaseConfigured() && Boolean(currentUserId) && Boolean(chatRoomId);
+  const db = firebaseReady ? getFirestoreDb() : null;
+
+  // Newest page live + "Load older messages" (see use-chat-message-window.ts).
+  const messageWindow = useChatMessageWindow(db, chatRoomId, currentUserId);
+  const messages = messageWindow.messages;
+  const listError = firebaseReady && !db ? "Firebase is not ready" : messageWindow.error;
 
   useEffect(() => {
-    if (!firebaseReady || !chatRoomId || !currentUserId) {
-      setMessages([]);
-      setListError(null);
-      return;
-    }
-    const db = getFirestoreDb();
-    if (!db) {
-      setListError("Firebase is not ready");
-      return;
-    }
-    setListError(null);
-    const unsub = subscribeChatMessages(
-      db,
-      chatRoomId,
-      currentUserId,
-      setMessages,
-      (e) => setListError(e.message)
-    );
+    if (!db || !chatRoomId || !currentUserId) return;
     void onChatOpenSideEffects(db, chatRoomId, currentUserId);
-    return () => unsub();
-  }, [firebaseReady, chatRoomId, currentUserId]);
+  }, [db, chatRoomId, currentUserId]);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  const { beforeLoadOlder } = useChatScrollAnchor(
+    messagesScrollRef,
+    messagesEndRef,
+    messages[0]?.id,
+    messages[messages.length - 1]?.id,
+    chatRoomId,
+    messageWindow.loadingOlder
+  );
+
+  const handleLoadOlder = async () => {
+    beforeLoadOlder();
+    const ok = await messageWindow.loadOlder();
+    if (!ok) toast.error("Could not load older messages");
   };
-
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
 
   const bannerDate = useMemo(() => {
     const first = messages[0]?.timestampMs;
@@ -253,6 +247,7 @@ export function AdminPage() {
       </div>
 
       <div
+        ref={messagesScrollRef}
         className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4 no-scrollbar bg-[#E5DDD5] relative"
         style={{
           backgroundImage:
@@ -284,6 +279,10 @@ export function AdminPage() {
             <div className="flex justify-center py-12">
               <p className="text-[#111b21] font-bold text-[18px]">Start the Chat…</p>
             </div>
+          ) : null}
+
+          {messageWindow.hasOlder ? (
+            <LoadOlderMessagesButton loading={messageWindow.loadingOlder} onClick={handleLoadOlder} />
           ) : null}
 
           {messages.map((msg) => (

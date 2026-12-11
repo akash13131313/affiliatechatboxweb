@@ -18,6 +18,8 @@ import { useGetProfileQuery } from "@/store/endpoints/auth";
 import { useChatBackendIsFirebase } from "@/context/FirebaseChatRoomsProvider";
 import { useInboxPreviewChats } from "@/hooks/use-inbox-preview-chats";
 import { useFirebaseChatModule } from "@/hooks/useFirebaseChatModule";
+import { useChatScrollAnchor } from "@/hooks/use-chat-message-window";
+import { LoadOlderMessagesButton } from "@/components/load-older-messages-button";
 import { getFirebaseStorage, getFirestoreDb, isFirebaseConfigured } from "@/lib/firebase-app";
 import {
   buildChatRoomId,
@@ -177,6 +179,7 @@ function ChatWindow({
     "sender_not_verified" | "recipient_not_verified" | null
   >(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
 
   const { data: partnerProfile, isSuccess: partnerProfileReady } = useGetProfileQuery(chat.id, {
     skip: !chat.id || accountStatus.accountDisabled,
@@ -291,9 +294,22 @@ function ChatWindow({
     }));
   }, [useFb, fbChat.messages, historyData, currentUserId]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages]);
+  const showLoadOlder = useFb && fbChat.active && fbChat.hasOlderMessages;
+
+  const { beforeLoadOlder } = useChatScrollAnchor(
+    messagesScrollRef,
+    messagesEndRef,
+    messages[0]?.id,
+    messages[messages.length - 1]?.id,
+    chat.id,
+    fbChat.loadingOlderMessages
+  );
+
+  const handleLoadOlder = async () => {
+    beforeLoadOlder();
+    const ok = await fbChat.loadOlderMessages();
+    if (!ok) toast.error("Could not load older messages");
+  };
 
   const chatBlockedReason = getLinkedinChatBlockReason(
     currentUser?.isLinkedinVerified,
@@ -476,6 +492,7 @@ function ChatWindow({
       
       {/* Message Area */}
       <div 
+        ref={messagesScrollRef}
         className="h-72 p-3 overflow-y-auto space-y-3 no-scrollbar relative"
         style={{ 
           backgroundImage: 'url("https://user-images.githubusercontent.com/15075759/28719144-86dc0f70-73b1-11e7-911d-60d70fcded21.png")',
@@ -486,6 +503,13 @@ function ChatWindow({
       >
         <div className="absolute inset-0 bg-white/40 pointer-events-none" />
         <div className="relative z-10 space-y-2">
+          {showLoadOlder ? (
+            <LoadOlderMessagesButton
+              compact
+              loading={fbChat.loadingOlderMessages}
+              onClick={handleLoadOlder}
+            />
+          ) : null}
           {messages.map((msg) => (
             <div key={msg.id} className={clsx("flex", msg.isMe ? "justify-end" : "justify-start")}>
               <div className={clsx(
