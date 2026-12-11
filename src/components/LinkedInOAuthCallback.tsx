@@ -7,17 +7,37 @@ import { setCredentials } from "@/store/authSlice";
 import { openWalkthroughForNewUser } from "@/lib/walkthrough-preference";
 import { getApiBaseUrl } from "@/lib/api-base-url";
 import { hasAcceptedTerms } from "@/lib/terms-acceptance-preference";
+import { toast } from "sonner";
 
-const LINKEDIN_CALLBACK_PATH = "/auth/linkedin/callback";
+/**
+ * The only routes allowed to turn `?linkedin_success&token&userId` into a session.
+ * The backend must redirect here after LinkedIn OAuth. If your backend returns to a
+ * different path, add it to this list (and keep the list as short as possible).
+ */
+const LINKEDIN_CALLBACK_PATHS: readonly string[] = ["/auth/linkedin/callback"];
+
+/** MongoDB ObjectId: exactly 24 hex characters. */
+const MONGO_ID_RE = /^[a-f0-9]{24}$/i;
+
+const LINKEDIN_PARAM_KEYS = ["linkedin_success", "linkedin_error", "token", "userId", "isNewUser"];
+
+function isLinkedInCallbackPath(pathname: string): boolean {
+  const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
+  return LINKEDIN_CALLBACK_PATHS.includes(normalized);
+}
 
 type LinkedInOAuthCallbackProps = {
   /** Where to send the user after credentials are stored (default: home). */
   redirectTo?: string;
 };
 
-function stripUrlToPath(path: string) {
+/** Remove the OAuth parameters (token, user id) from the address bar, keep the rest. */
+function stripLinkedInParams() {
   if (typeof window === "undefined") return;
-  window.history.replaceState(null, "", path);
+  const url = new URL(window.location.href);
+  for (const key of LINKEDIN_PARAM_KEYS) url.searchParams.delete(key);
+  const query = url.searchParams.toString();
+  window.history.replaceState(null, "", `${url.pathname}${query ? `?${query}` : ""}${url.hash}`);
 }
 
 export function LinkedInOAuthCallback({
@@ -37,18 +57,30 @@ export function LinkedInOAuthCallback({
     const userId = params.get("userId");
     const isNewUser = params.get("isNewUser") === "true";
 
-    const isCallback =
-      linkedinError ||
-      (linkedinSuccess === "true" && token && userId);
-
-    if (!isCallback) return;
+    const hasCredentials = linkedinSuccess === "true" && Boolean(token) && Boolean(userId);
+    if (!linkedinError && !hasCredentials) return;
 
     handled.current = true;
 
-    // Remove token and PII from the address bar immediately (before async work).
-    stripUrlToPath(window.location.pathname || LINKEDIN_CALLBACK_PATH);
+    // Remove token and PII from the address bar immediately (before any async work).
+    const onCallbackRoute = isLinkedInCallbackPath(window.location.pathname);
+    stripLinkedInParams();
 
     if (linkedinError) {
+      toast.error("LinkedIn sign-in was not completed. Please try again.");
+      if (onCallbackRoute) router.replace(redirectTo);
+      return;
+    }
+
+    // Credentials are only accepted on the dedicated callback route, never on an
+    // arbitrary page URL (this component is also mounted globally in Providers).
+    if (!onCallbackRoute) {
+      console.warn("Ignored LinkedIn sign-in parameters outside the callback route.");
+      return;
+    }
+
+    if (!token || !userId || !MONGO_ID_RE.test(userId)) {
+      toast.error("LinkedIn sign-in failed: invalid response. Please try again.");
       router.replace(redirectTo);
       return;
     }
@@ -63,13 +95,17 @@ export function LinkedInOAuthCallback({
         const res = await fetch(`${getApiBaseUrl()}/api/users/${userId}/get_user`, {
           headers: { Authorization: `Bearer ${token}` },
         });
+        if (!res.ok) throw new Error(`get_user failed with HTTP ${res.status}`);
         const data = await res.json();
-        if (data?.user) {
-          dispatch(setCredentials({ user: data.user, token: token! }));
-          openWalkthroughForNewUser(dispatch, data.user._id, isNewUser);
+        // Only trust the token for the account the backend says it belongs to.
+        if (!data?.user || String(data.user._id) !== userId) {
+          throw new Error("get_user returned no matching user");
         }
+        dispatch(setCredentials({ user: data.user, token }));
+        openWalkthroughForNewUser(dispatch, data.user._id, isNewUser);
       } catch (e) {
         console.error("LinkedIn OAuth callback sync failed:", e);
+        toast.error("LinkedIn sign-in failed. Please try again.");
       } finally {
         router.replace(redirectTo);
       }
