@@ -70,7 +70,7 @@ export const authApi = api.injectEndpoints({
       providesTags: ['User'],
     }),
     requestDeleteAccountOtp: builder.mutation<
-      { message: string; maskedEmail?: string; _devCode?: string },
+      { message: string; maskedEmail?: string },
       void
     >({
       query: () => ({
