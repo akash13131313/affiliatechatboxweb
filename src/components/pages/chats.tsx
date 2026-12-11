@@ -44,7 +44,7 @@ import {
   Video
 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { toast } from "sonner";
 
 function FirebaseChatSidebarRow(props: {
@@ -193,6 +193,75 @@ function RestChatSidebarRow(props: {
     </div>
   );
 }
+
+type ChatMessageListItem = {
+  id: string;
+  text: string;
+  sender: string;
+  time: string;
+  messageType: string;
+  imageUrl: string | null;
+};
+
+/**
+ * The message bubbles. Memoised so typing in the composer (which re-renders
+ * ChatsPage on every keystroke) does not re-render every message and image.
+ * All props must stay referentially stable between keystrokes.
+ */
+const ChatMessageList = memo(function ChatMessageList(props: {
+  messages: ChatMessageListItem[];
+  showLoadOlder: boolean;
+  loadingOlder: boolean;
+  onLoadOlder: () => void;
+  endRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const { messages, showLoadOlder, loadingOlder, onLoadOlder, endRef } = props;
+  return (
+    <div className="relative z-10 space-y-3">
+      {showLoadOlder ? (
+        <LoadOlderMessagesButton loading={loadingOlder} onClick={onLoadOlder} />
+      ) : null}
+      {messages.map((msg) => (
+        <div
+          key={msg.id}
+          className={clsx("flex", msg.sender === "me" ? "justify-end" : "justify-start")}
+        >
+          <div
+            className={clsx(
+              "max-w-[85%] md:max-w-[70%] px-3 py-2 rounded-lg shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] relative",
+              msg.sender === "me"
+                ? "bg-[#D9FDD3] text-[#111b21] rounded-tr-none"
+                : "bg-white text-[#111b21] rounded-tl-none"
+            )}
+          >
+            {msg.messageType === "image" && msg.imageUrl ? (
+              <a
+                href={msg.imageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="block mb-2"
+              >
+                <ImageWithFallback
+                  src={msg.imageUrl}
+                  alt=""
+                  className="max-w-full rounded-lg max-h-[240px] object-cover"
+                />
+              </a>
+            ) : null}
+            {msg.text ? (
+              <p className="text-[14px] leading-tight pb-2 whitespace-pre-wrap">{msg.text}</p>
+            ) : null}
+            <div className="flex items-center justify-end gap-1 -mt-1">
+              <span className="text-[11px] text-[#667781]">{msg.time}</span>
+              {msg.sender === "me" && <CheckCheck className="w-3.5 h-3.5 text-[#53bdeb]" />}
+            </div>
+          </div>
+        </div>
+      ))}
+      <div ref={endRef} />
+    </div>
+  );
+});
 
 export function ChatsPage() {
   const router = useRouter();
@@ -742,11 +811,13 @@ export function ChatsPage() {
     fbChat.loadingOlderMessages
   );
 
-  const handleLoadOlder = async () => {
+  const loadOlderMessages = fbChat.loadOlderMessages;
+  // Stable identity: this is a prop of the memoised ChatMessageList.
+  const handleLoadOlder = useCallback(async () => {
     beforeLoadOlder();
-    const ok = await fbChat.loadOlderMessages();
+    const ok = await loadOlderMessages();
     if (!ok) toast.error("Could not load older messages");
-  };
+  }, [beforeLoadOlder, loadOlderMessages]);
 
   return (
     <>
@@ -982,55 +1053,13 @@ export function ChatsPage() {
                 <span className="px-3 py-1 bg-white/90 text-[#54656f] text-[12px] font-medium rounded-lg shadow-sm uppercase">Today</span>
               </div>
 
-              <div className="relative z-10 space-y-3">
-                {showLoadOlder ? (
-                  <LoadOlderMessagesButton
-                    loading={fbChat.loadingOlderMessages}
-                    onClick={handleLoadOlder}
-                  />
-                ) : null}
-                {currentMessages.map((msg) => (
-                  <div 
-                    key={msg.id}
-                    className={clsx(
-                      "flex",
-                      msg.sender === "me" ? "justify-end" : "justify-start"
-                    )}
-                  >
-                    <div className={clsx(
-                      "max-w-[85%] md:max-w-[70%] px-3 py-2 rounded-lg shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] relative",
-                      msg.sender === "me" 
-                        ? "bg-[#D9FDD3] text-[#111b21] rounded-tr-none" 
-                        : "bg-white text-[#111b21] rounded-tl-none"
-                    )}>
-                      {msg.messageType === "image" && msg.imageUrl ? (
-                        <a
-                          href={msg.imageUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="block mb-2"
-                        >
-                          <ImageWithFallback
-                            src={msg.imageUrl}
-                            alt=""
-                            className="max-w-full rounded-lg max-h-[240px] object-cover"
-                          />
-                        </a>
-                      ) : null}
-                      {msg.text ? (
-                        <p className="text-[14px] leading-tight pb-2 whitespace-pre-wrap">{msg.text}</p>
-                      ) : null}
-                      <div className="flex items-center justify-end gap-1 -mt-1">
-                        <span className="text-[11px] text-[#667781]">{msg.time}</span>
-                        {msg.sender === "me" && (
-                          <CheckCheck className="w-3.5 h-3.5 text-[#53bdeb]" />
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-                <div ref={messagesEndRef} />
-              </div>
+              <ChatMessageList
+                messages={currentMessages}
+                showLoadOlder={showLoadOlder}
+                loadingOlder={fbChat.loadingOlderMessages}
+                onLoadOlder={handleLoadOlder}
+                endRef={messagesEndRef}
+              />
             </div>
 
             {/* Chat Input */}

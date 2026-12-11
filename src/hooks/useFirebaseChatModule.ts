@@ -35,6 +35,9 @@ export interface FirebaseChatModuleState {
   loadOlderMessages: () => Promise<boolean>;
 }
 
+/** Stable no-op so consumers can memoise on it while chat is inactive. */
+const NOOP_LOAD_OLDER = async (): Promise<boolean> => true;
+
 export function useFirebaseChatModule(
   currentUserId: string | undefined,
   selectedPartnerId: string | number | null
@@ -125,7 +128,7 @@ export function useFirebaseChatModule(
       acceptFirestoreInvite: async () => undefined,
       hasOlderMessages: false,
       loadingOlderMessages: false,
-      loadOlderMessages: async () => true,
+      loadOlderMessages: NOOP_LOAD_OLDER,
     };
   }
 
