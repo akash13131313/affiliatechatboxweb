@@ -415,8 +415,12 @@ export function ChatsPage() {
     };
   }, [selectedChatId, convData, profileData, useFirestore, fbChat.active, inboxFbRooms]);
 
+  // Mongo chat-request notifications are only read by the REST fallback paths below
+  // (request gate, request tab, sound). In Firestore mode the room document is the
+  // source of truth, so do not poll this every 15 s (the mini chat windows in
+  // messaging-overlay.tsx already skip it the same way).
   const { data: notificationsData } = useGetChatRequestNotificationsQuery(currentUserId || "", {
-    skip: !currentUserId,
+    skip: !currentUserId || useFirestore,
     pollingInterval: 15000,
   });
 
