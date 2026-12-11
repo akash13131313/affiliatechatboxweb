@@ -1,5 +1,15 @@
 type HeaderEntry = { key: string; value: string };
 
+/*
+ * KEEP IN SYNC WITH netlify.toml
+ * The production value of buildCsp(true) must be byte-for-byte identical to the
+ * `Content-Security-Policy` line in netlify.toml (Netlify serves that one for
+ * static assets and as a second header on pages; browsers enforce BOTH, so a host
+ * missing from either copy is blocked).
+ * `npm run check:csp` (also run by `prebuild`) fails when the two differ and prints
+ * the exact line to paste into netlify.toml.
+ */
+
 function buildCsp(isProduction: boolean): string {
   const connectSrc = [
     "'self'",
@@ -58,6 +68,9 @@ function buildCsp(isProduction: boolean): string {
     "'unsafe-inline'",
     ...(isProduction ? [] : ["'unsafe-eval'"]),
     "https://www.gstatic.com",
+    // Firebase phone auth (RecaptchaVerifier) loads https://www.google.com/recaptcha/api.js
+    // (or enterprise.js), which then pulls its code from www.gstatic.com/recaptcha/.
+    "https://www.google.com/recaptcha/",
     "https://www.googleapis.com",
     "https://apis.google.com",
     "https://accounts.google.com",
@@ -76,7 +89,8 @@ function buildCsp(isProduction: boolean): string {
     `img-src ${imgSrc.join(" ")}`,
     `media-src ${mediaSrc.join(" ")}`,
     `connect-src ${connectSrc.join(" ")}`,
-    "frame-src 'self' https://accounts.google.com https://www.linkedin.com https://*.firebaseapp.com",
+    // reCAPTCHA (phone verification) renders its challenge in iframes on these two hosts.
+    "frame-src 'self' https://accounts.google.com https://www.linkedin.com https://*.firebaseapp.com https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/",
     "worker-src 'self' blob:",
     "manifest-src 'self'",
   ];

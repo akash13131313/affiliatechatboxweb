@@ -5,10 +5,11 @@
   "scripts": {
     "predev": "node scripts/generate-firebase-messaging-sw.mjs",
     "dev": "next dev",
-    "prebuild": "node scripts/generate-firebase-messaging-sw.mjs",
+    "prebuild": "node scripts/check-csp-sync.mjs && node scripts/generate-firebase-messaging-sw.mjs",
     "build": "next build --webpack",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "check:csp": "node scripts/check-csp-sync.mjs"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
