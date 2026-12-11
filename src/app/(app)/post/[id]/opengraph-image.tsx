@@ -87,7 +87,8 @@ export default async function Image({ params }: OgProps) {
           >
             {excerpt}
           </div>
-          <div style={{ color: "#64748b", fontSize: 20, marginTop: 24 }}>— {author}</div>
+          {/* One text child only: next/og rejects a non-flex <div> with several children. */}
+          <div style={{ color: "#64748b", fontSize: 20, marginTop: 24 }}>{`— ${author}`}</div>
         </div>
 
         <div style={{ color: "#e0f2fe", fontSize: 20, marginTop: 24, fontWeight: 600 }}>
