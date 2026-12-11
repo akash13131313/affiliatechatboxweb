@@ -6,6 +6,8 @@ import { LinkedinChatGuardDialog } from "@/components/linkedin-chat-guard-dialog
 import { getLinkedinChatBlockReason, isSelfChatPartner } from "@/lib/linkedin-messaging";
 import { ImageWithFallback } from "@/components/figma/ImageWithFallback";
 import { useFirebaseChatModule } from "@/hooks/useFirebaseChatModule";
+import { useChatScrollAnchor } from "@/hooks/use-chat-message-window";
+import { LoadOlderMessagesButton } from "@/components/load-older-messages-button";
 import { useChatBackendIsFirebase } from "@/context/FirebaseChatRoomsProvider";
 import { getFirebaseStorage, getFirestoreDb, isFirebaseConfigured } from "@/lib/firebase-app";
 import {
@@ -222,6 +224,7 @@ export function ChatsPage() {
   }, [useFirestore, fbChat.active, fbChat.rooms, currentUserId]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
   const [markAsRead] = useMarkChatAsReadMutation();
   const { data: convData } = useGetConversationsQuery(currentUserId || "", {
     skip: !currentUserId || useFirestore,
@@ -727,9 +730,23 @@ export function ChatsPage() {
     if (fbChat.listError) toast.error(fbChat.listError);
   }, [fbChat.listError]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [currentMessages, selectedChatId]);
+  const showLoadOlder =
+    useFirestore && fbChat.active && Boolean(selectedChatId) && fbChat.hasOlderMessages;
+
+  const { beforeLoadOlder } = useChatScrollAnchor(
+    messagesScrollRef,
+    messagesEndRef,
+    currentMessages[0]?.id,
+    currentMessages[currentMessages.length - 1]?.id,
+    selectedChatId,
+    fbChat.loadingOlderMessages
+  );
+
+  const handleLoadOlder = async () => {
+    beforeLoadOlder();
+    const ok = await fbChat.loadOlderMessages();
+    if (!ok) toast.error("Could not load older messages");
+  };
 
   return (
     <>
@@ -952,7 +969,7 @@ export function ChatsPage() {
             )}
 
             {/* Messages Area */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar bg-[#E5DDD5] relative" style={{ 
+            <div ref={messagesScrollRef} className="flex-1 overflow-y-auto p-4 space-y-4 no-scrollbar bg-[#E5DDD5] relative" style={{ 
               backgroundImage: 'url("https://user-images.githubusercontent.com/15075759/28719144-86dc0f70-73b1-11e7-911d-60d70fcded21.png")',
               backgroundRepeat: 'repeat',
               backgroundSize: '400px',
@@ -966,6 +983,12 @@ export function ChatsPage() {
               </div>
 
               <div className="relative z-10 space-y-3">
+                {showLoadOlder ? (
+                  <LoadOlderMessagesButton
+                    loading={fbChat.loadingOlderMessages}
+                    onClick={handleLoadOlder}
+                  />
+                ) : null}
                 {currentMessages.map((msg) => (
                   <div 
                     key={msg.id}
